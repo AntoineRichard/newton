@@ -3742,6 +3742,24 @@ class TestClampingPositionBased(unittest.TestCase):
 
             self.assertAlmostEqual(dst.numpy()[0], expected_limit, places=2, msg=f"pos={pos}")
 
+    def test_limit_gradients(self):
+        """A saturated effort carries the gradients of the limit over the position and the efforts."""
+        device = wp.get_device()
+        clamp = ClampingPositionBased(lookup_positions=(-1.0, 0.0, 1.0), lookup_efforts=(10.0, 30.0, 50.0))
+        clamp.finalize(device, 1)
+        clamp.lookup_efforts.requires_grad = True
+        indices = wp.array([0], dtype=wp.uint32, device=device)
+        src = wp.array([999.0], dtype=wp.float32, device=device)
+        dst = wp.zeros(1, dtype=wp.float32, device=device, requires_grad=True)
+        positions = wp.array([-0.5], dtype=wp.float32, device=device, requires_grad=True)
+        with wp.Tape() as tape:
+            clamp.modify_forces(
+                src, dst, positions, wp.zeros(1, dtype=wp.float32, device=device), indices, indices, device=device
+            )
+        tape.backward(grads={dst: wp.ones(1, dtype=wp.float32, device=device)})
+        np.testing.assert_allclose(positions.grad.numpy(), [20.0], rtol=1e-6)
+        np.testing.assert_allclose(clamp.lookup_efforts.grad.numpy(), [0.5, 0.5, 0.0], rtol=1e-6)
+
 
 # ---------------------------------------------------------------------------
 # 4. Actuator pipeline — full step() integration

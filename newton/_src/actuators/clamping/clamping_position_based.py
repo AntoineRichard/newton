@@ -13,6 +13,16 @@ from .base import ClampingBase
 
 
 @wp.func
+def _interp_segment(x: Any, xs: wp.array[float], xs_off: int, n: int) -> int:
+    """Return the last segment of the sorted samples whose lower sample is below *x*."""
+    segment = int(0)
+    for k in range(1, n - 1):
+        if x > type(x)(xs[xs_off + k]):
+            segment = k
+    return segment
+
+
+@wp.func
 def _interp_1d(
     x: Any,
     xs: wp.array[float],
@@ -34,16 +44,13 @@ def _interp_1d(
         return type(x)(ys[ys_off])
     if x >= type(x)(xs[xs_off + n - 1]):
         return type(x)(ys[ys_off + n - 1])
-    for k in range(n - 1):
-        x1 = type(x)(xs[xs_off + k + 1])
-        if x1 >= x:
-            x0 = type(x)(xs[xs_off + k])
-            y0 = type(x)(ys[ys_off + k])
-            y1 = type(x)(ys[ys_off + k + 1])
-            if x1 == x0:
-                return y0
-            return y0 + (x - x0) / (x1 - x0) * (y1 - y0)
-    return type(x)(ys[ys_off + n - 1])
+    # The search is a function of its own: Warp differentiates neither a return from inside
+    # a loop of runtime length nor an index assigned in one. Between the end samples, the
+    # segment it returns has a positive width.
+    k = _interp_segment(x, xs, xs_off, n)
+    x0 = type(x)(xs[xs_off + k])
+    y0 = type(x)(ys[ys_off + k])
+    return y0 + (x - x0) / (type(x)(xs[xs_off + k + 1]) - x0) * (type(x)(ys[ys_off + k + 1]) - y0)
 
 
 @wp.func
