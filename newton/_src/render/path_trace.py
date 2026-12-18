@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import warp as wp
 
 from ..geometry import Gaussian, GeoType
-from . import raytrace
+from . import raytrace, sobol
 from .types import AntiAliasing, MeshData, RenderConfig, RenderState, TextureData
 
 if TYPE_CHECKING:
@@ -80,10 +80,9 @@ def pixel_params(params: PathParams, pixel: wp.int32) -> PathParams:
     return result
 
 
-# Path samples draw their uniforms from a 2D Owen-scrambled Sobol sequence (Burley 2020, "Practical Hash-based
-# Owen Scrambling"). Every decision of a path reads its own 2D block, named by what it decides and at which
-# vertex, so a block holds the same decision for every sample however many draws came before it. A hash of the
-# pixel and block scrambles the points and shuffles their order, which decorrelates pixels and blocks.
+# Path samples draw their uniforms from :func:`sobol.sobol2`. Every decision of a path reads its own 2D block,
+# named by what it decides and at which vertex, so a block holds the same decision for every sample however
+# many draws came before it.
 
 _BLOCK_CAMERA = wp.constant(0)
 """Pixel position of a sample's camera ray."""
@@ -107,71 +106,6 @@ _SLOT_BOUNCE = wp.constant(2)
 
 _SLOT_LOBE = wp.constant(3)
 """Which lobe in ``x``, Russian roulette in ``y``."""
-
-
-@wp.func_native("""
-#if defined(__CUDA_ARCH__)
-return __brev(x);
-#else
-x = ((x >> 1) & 0x55555555u) | ((x & 0x55555555u) << 1);
-x = ((x >> 2) & 0x33333333u) | ((x & 0x33333333u) << 2);
-x = ((x >> 4) & 0x0F0F0F0Fu) | ((x & 0x0F0F0F0Fu) << 4);
-x = ((x >> 8) & 0x00FF00FFu) | ((x & 0x00FF00FFu) << 8);
-return (x >> 16) | (x << 16);
-#endif
-""")
-def _reverse_bits(x: wp.uint32) -> wp.uint32:
-    """``x`` with its bit order reversed; one instruction on the GPU."""
-    ...
-
-
-@wp.func
-def _hash(x: wp.uint32) -> wp.uint32:
-    """Chris Wellons' ``lowbias32`` integer hash."""
-    x ^= x >> wp.uint32(16)
-    x *= wp.uint32(0x21F0AAAD)
-    x ^= x >> wp.uint32(15)
-    x *= wp.uint32(0xD35A2D97)
-    x ^= x >> wp.uint32(15)
-    return x
-
-
-@wp.func
-def _owen(x: wp.uint32, seed: wp.uint32) -> wp.uint32:
-    """Owen scrambling of the bit-reversed ``x``: each bit flips by a hash of the bits below it (Laine-Karras,
-    with Vegdahl's constants)."""
-    x ^= x * wp.uint32(0x3D20ADEA)
-    x += seed
-    x *= (seed >> wp.uint32(16)) | wp.uint32(1)
-    x ^= x * wp.uint32(0x05526C56)
-    x ^= x * wp.uint32(0x53A22864)
-    return x
-
-
-@wp.func
-def sobol2(key: wp.uint32, block: wp.int32, sample: wp.int32, mask: wp.uint32) -> wp.vec2f:
-    """Uniforms in [0, 1)^2 of ``sample`` in ``block``, for the pixel ``key``.
-
-    ``mask`` is one less than the samples rounded up to a power of two: the shuffle then deals out exactly one
-    stratified set of that many points, so ``mask + 1`` samples form a (0, m, 2)-net.
-    """
-    seed = _hash(key ^ (wp.uint32(block) * wp.uint32(0x9E3779B9)))
-    # Owen-scrambling the index shuffles the points within power-of-two prefixes, keeping each prefix a net.
-    index = _reverse_bits(_owen(_reverse_bits(wp.uint32(sample)), seed)) & mask
-    # The second Sobol dimension, bit-reversed: XOR the Pascal-matrix columns of the index's set bits.
-    y = wp.uint32(0)
-    column = wp.uint32(1)
-    bits = index
-    while bits != wp.uint32(0):
-        if (bits & wp.uint32(1)) != wp.uint32(0):
-            y ^= column
-        bits >>= wp.uint32(1)
-        column ^= column << wp.uint32(1)
-    # The first dimension is the bit-reversed index, so the index itself is already its reversed form.
-    x = _reverse_bits(_owen(index, _hash(seed ^ wp.uint32(0x68E31DA4))))
-    y = _reverse_bits(_owen(y, _hash(seed ^ wp.uint32(0xB5297A4D))))
-    # The top 24 bits keep the float below 1.
-    return wp.vec2f(float(x >> wp.uint32(8)), float(y >> wp.uint32(8))) * wp.float32(5.9604645e-8)
 
 
 @wp.func
@@ -519,7 +453,7 @@ def create_path_radiance_function(
             direct = total
         sample = wp.int32(0)
         step = wp.int32(0)  # the vertex's next ray: lights, then one emitter, then the bounce
-        key = _hash(params.seed)
+        key = sobol.hash32(params.seed)
         # One less than the samples rounded up to a power of two.
         mask = wp.uint32(samples - 1)
         mask |= mask >> wp.uint32(1)
@@ -538,7 +472,7 @@ def create_path_radiance_function(
         in_fog = wp.bool(wp.static(fog))
         if wp.static(fog):
             # Single scattering on the camera segment, at a distance drawn in proportion to transmittance.
-            u = sobol2(key, _BLOCK_FOG, 0, mask)[0]
+            u = sobol.sobol2(key, _BLOCK_FOG, 0, mask)[0]
             point = ray_origin - first_wo * (-wp.log(1.0 - u * (1.0 - clear)) / params.fog_density)
             throughput = wp.vec3f(1.0 - clear)
         while sample < samples:
@@ -552,7 +486,7 @@ def create_path_radiance_function(
             kind = wp.int32(0)  # 0: no ray yet, 1: shadow, 2: bounce or camera ray
             if wp.static(jitter):
                 if bounce < 0:
-                    pixel = sobol2(key, _BLOCK_CAMERA, sample, mask)
+                    pixel = sobol.sobol2(key, _BLOCK_CAMERA, sample, mask)
                     kind = 2
                     origin = ray_origin
                     direction = wp.normalize(ray_direction + pixel_dx * (pixel[0] - 0.5) + pixel_dy * (pixel[1] - 0.5))
@@ -596,8 +530,8 @@ def create_path_radiance_function(
                                         direct = direct + light
                 elif step == light_count:
                     if emitter_count > 0:
-                        choice = sobol2(key, vertex_block + _SLOT_EMITTER, sample, mask)
-                        on_emitter = sobol2(key, vertex_block + _SLOT_EMITTER_POINT, sample, mask)
+                        choice = sobol.sobol2(key, vertex_block + _SLOT_EMITTER, sample, mask)
+                        on_emitter = sobol.sobol2(key, vertex_block + _SLOT_EMITTER_POINT, sample, mask)
                         pick = wp.min(wp.int32(choice[0] * float(emitter_count)), emitter_count - 1)
                         si = path_scene.emitter_shapes[emitter_start + pick]
                         # Sampling from the shadow ray's origin makes the ray end exactly on the sampled point.
@@ -628,8 +562,8 @@ def create_path_radiance_function(
                                 max_distance = wp.max(distance * (1.0 - 1.0e-4) - 1.0e-4, 1.0e-4)
                                 pending = _limit(wp.cw_mul(throughput, light), bounce >= 1, params.max_indirect)
                 elif not in_fog:
-                    lobe = sobol2(key, vertex_block + _SLOT_LOBE, sample, mask)
-                    within = sobol2(key, vertex_block + _SLOT_BOUNCE, sample, mask)
+                    lobe = sobol.sobol2(key, vertex_block + _SLOT_LOBE, sample, mask)
+                    within = sobol.sobol2(key, vertex_block + _SLOT_BOUNCE, sample, mask)
                     wi = bsdf_sample(n, wo, roughness, metallic, lobe[0], within[0], within[1])
                     f_cos, pdf = bsdf_eval(n, wo, wi, albedo, roughness, metallic)
                     if pdf > 1.0e-8:
@@ -791,7 +725,7 @@ def create_path_radiance_function(
                 bsdf_pdf = 0.0
                 if wp.static(fog):
                     in_fog = True
-                    u = sobol2(key, _BLOCK_FOG, sample, mask)[0]
+                    u = sobol.sobol2(key, _BLOCK_FOG, sample, mask)[0]
                     point = ray_origin - first_wo * (-wp.log(1.0 - u * (1.0 - clear)) / params.fog_density)
                     throughput = wp.vec3f(1.0 - clear)
         # Without jitter, the mean albedo and coverage are unused.

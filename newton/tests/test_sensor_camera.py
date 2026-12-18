@@ -11,7 +11,7 @@ import warp as wp
 
 import newton
 from newton._src.geometry.types import SH_C0
-from newton._src.render import path_trace
+from newton._src.render import sobol
 from newton._src.render.types import LightType
 from newton._src.render.utils import Utils
 from newton.sensors import (
@@ -2615,7 +2615,7 @@ class TestSensorCamera(unittest.TestCase):
         @wp.kernel(enable_backward=False)
         def draw(out: wp.array3d[wp.vec2f]):
             key, block, sample = wp.tid()
-            out[key, block, sample] = path_trace.sobol2(
+            out[key, block, sample] = sobol.sobol2(
                 wp.uint32(key) * wp.uint32(0x9E3779B1), block, sample, wp.uint32(samples - 1)
             )
 
