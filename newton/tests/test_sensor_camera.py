@@ -2607,6 +2607,37 @@ class TestSensorCamera(unittest.TestCase):
         self.assertTrue(np.any(shape_index.numpy() == 0))
         np.testing.assert_allclose(color.numpy()[0] & 0xFF, 0xC0, atol=1)
 
+    def test_path_trace_seed_rolls_and_resets(self) -> None:
+        """Each render rolls the seed; resetting it replays the same frames whatever was rendered before."""
+        model, camera = self._emitter_scene("cpu", "warp")
+        hdr = wp.zeros((1, 16, 16), dtype=wp.vec3f, device="cpu")
+        config = SensorCamera.RenderConfig(
+            render_mode=SensorCamera.RenderMode.PATH_TRACE, enable_ambient_lighting=False, path_samples_per_pixel=2
+        )
+
+        def render():
+            camera.update(
+                model.state(),
+                self._identity_transforms(1),
+                self._rays(16, 16),
+                hdr_color_image=hdr,
+                render_config=config,
+            )
+            return hdr.numpy().copy()
+
+        first, second = render(), render()
+        self.assertFalse(np.array_equal(first, second))
+        camera.set_path_seed(7)
+        episode = [render(), render()]
+        self.assertFalse(np.array_equal(episode[0], episode[1]))
+        render()
+        camera.set_path_seed(7)
+        np.testing.assert_array_equal(render(), episode[0])
+        np.testing.assert_array_equal(render(), episode[1])
+        # A new camera starts at seed 0.
+        camera.set_path_seed(0)
+        np.testing.assert_array_equal(render(), first)
+
     def test_path_trace_denoise_filter(self) -> None:
         """The filter cuts noise without changing brightness and leaves preserved views untouched."""
         device = "cuda:0" if wp.is_cuda_available() else "cpu"

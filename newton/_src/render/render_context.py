@@ -139,6 +139,8 @@ class RenderContext:
         self._path_scene_key: tuple | None = None
         self._denoise_buffers: dict[str, wp.array] = {}
         self._path_params = path_trace_module.PathParams()
+        self._path_seed = 0
+        """Seed of the next path-traced render; each render advances it by one."""
         self._texture_data: wp.array[TextureData] | None = None
         self._texture_data_source: list[TextureData] = []
         self._checkerboard_texture_id: int | None = None
@@ -346,6 +348,14 @@ class RenderContext:
                 device=self.device,
             )
         return self._ambient_lighting
+
+    def set_path_seed(self, seed: int) -> None:
+        """Make the next path-traced render use ``seed``; later renders advance it by one each.
+
+        Args:
+            seed: Seed of the next path-traced render, taken modulo 2**32.
+        """
+        self._path_seed = int(seed) & 0xFFFFFFFF
 
     def set_ambient_light(
         self,
@@ -898,7 +908,8 @@ class RenderContext:
         params = self._path_params
         if config.render_mode != RenderMode.PATH_TRACE:
             return params
-        params.seed = (int(params.seed) + 1) & 0xFFFFFFFF
+        params.seed = self._path_seed
+        self._path_seed = (self._path_seed + 1) & 0xFFFFFFFF
         params.samples = config.path_samples_per_pixel
         params.max_bounces = max(config.path_max_bounces, 1)
         params.max_indirect = config.path_max_indirect

@@ -1409,6 +1409,26 @@ class SensorCamera:
         """
         self._render_context.set_ambient_light(sky_color, ground_color)
 
+    def set_path_seed(self, seed: int) -> None:
+        """Reset the seed of :attr:`RenderMode.PATH_TRACE` sampling.
+
+        Each path-traced render uses the current seed and then advances it by
+        one, so consecutive frames get different noise. Setting the seed, for
+        example at the start of an episode, makes the frames that follow
+        reproducible: the same seed and the same sequence of renders give the
+        same images, whatever was rendered before. A new camera starts at
+        seed 0. Changing the seed does not recompile the render kernel.
+
+        Args:
+            seed: Seed of the next path-traced render, taken modulo 2**32.
+
+        .. experimental::
+
+            Path tracing and its sampling may change without a formal
+            deprecation cycle.
+        """
+        self._render_context.set_path_seed(seed)
+
     def assign_checkerboard_material(
         self,
         *,
