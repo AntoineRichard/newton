@@ -11,6 +11,7 @@ import warp as wp
 
 import newton
 from newton._src.geometry.types import SH_C0
+from newton._src.render import path_trace
 from newton._src.render.types import LightType
 from newton._src.render.utils import Utils
 from newton.sensors import (
@@ -2606,6 +2607,41 @@ class TestSensorCamera(unittest.TestCase):
         )
         self.assertTrue(np.any(shape_index.numpy() == 0))
         np.testing.assert_allclose(color.numpy()[0] & 0xFF, 0xC0, atol=1)
+
+    def test_path_trace_sobol_samples_are_stratified(self) -> None:
+        """Each pixel and block's samples form a (0, m, 2)-net, prefixes included, and differ across them."""
+        keys, blocks, samples = 64, 6, 16
+
+        @wp.kernel(enable_backward=False)
+        def draw(out: wp.array3d[wp.vec2f]):
+            key, block, sample = wp.tid()
+            out[key, block, sample] = path_trace.sobol2(
+                wp.uint32(key) * wp.uint32(0x9E3779B1), block, sample, wp.uint32(samples - 1)
+            )
+
+        out = wp.zeros((keys, blocks, samples), dtype=wp.vec2f, device="cpu")
+        wp.launch(draw, out.shape, [out], device="cpu")
+        points = out.numpy()
+        self.assertTrue(np.all((points >= 0.0) & (points < 1.0)))
+
+        def is_net(p: np.ndarray) -> bool:
+            # Every elementary interval of area 1/len(p) holds exactly one point.
+            m = int(np.log2(len(p)))
+            for a in range(m + 1):
+                cells = np.floor(p[:, 0] * 2**a).astype(int) * 2 ** (m - a) + np.floor(p[:, 1] * 2 ** (m - a)).astype(
+                    int
+                )
+                if len(np.unique(cells)) != len(p):
+                    return False
+            return True
+
+        for key in range(keys):
+            for block in range(blocks):
+                self.assertTrue(is_net(points[key, block]))
+                self.assertTrue(is_net(points[key, block, :8]))
+        # Scrambling and shuffling decorrelate blocks and pixels: the same sample lands elsewhere.
+        self.assertGreater(np.abs(points[:, 0] - points[:, 1]).mean(), 0.2)
+        self.assertGreater(np.abs(points[0] - points[1]).mean(), 0.2)
 
     def test_path_trace_denoise_filter(self) -> None:
         """The filter cuts noise without changing brightness and leaves preserved views untouched."""
